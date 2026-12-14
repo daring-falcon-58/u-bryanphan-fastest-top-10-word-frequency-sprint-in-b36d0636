@@ -62,15 +62,15 @@ let counts = new Int32Array(size);
 let pos = new Int32Array(size); // start offset, with word length in the top byte
 let occupied = new Int32Array(size);
 let occupiedCount = 0;
+let mask = size - 1;
 
 // Long-word table (13+ letters), keyed by sampled hash, verified in full.
+// Allocated lazily on the first long word, so inputs without any word over
+// 12 letters never pay for these five arrays.
 let longBits = 13;
 let longSize = 1 << longBits;
-let longHash = new Int32Array(longSize);
-let longCounts = new Int32Array(longSize);
-let longPos = new Int32Array(longSize);
-let longLen = new Int32Array(longSize);
-let longOccupied = new Int32Array(longSize);
+let longMask = longSize - 1;
+let longHash, longCounts, longPos, longLen, longOccupied;
 let longOccupiedCount = 0;
 
 let i = 0;
@@ -100,14 +100,22 @@ while (i < n) {
       h = Math.imul(h ^ (buf[mid - 2] | (buf[mid - 1] << 8) | (buf[mid] << 16) | (buf[mid + 1] << 24)), 2654435761);
       h = Math.imul(h ^ (buf[end - 4] | (buf[end - 3] << 8) | (buf[end - 2] << 16) | (buf[end - 1] << 24)), 2654435761);
       if (h === 0) h = 1;
+      if (longHash === undefined) {
+        longHash = new Int32Array(longSize);
+        longCounts = new Int32Array(longSize);
+        longPos = new Int32Array(longSize);
+        longLen = new Int32Array(longSize);
+        longOccupied = new Int32Array(longSize);
+      }
       let idx = h >>> (32 - longBits);
       while (true) {
-        if (longHash[idx] === h && longLen[idx] === len &&
+        const slotHash = longHash[idx];
+        if (slotHash === h && longLen[idx] === len &&
             buf.compare(buf, start, end, longPos[idx], longPos[idx] + len) === 0) {
           longCounts[idx]++;
           break;
         }
-        if (longHash[idx] === 0) {
+        if (slotHash === 0) {
           longHash[idx] = h;
           longCounts[idx] = 1;
           longPos[idx] = start;
@@ -118,6 +126,7 @@ while (i < n) {
             const oldLen = longLen, oldOccupied = longOccupied, oldCount = longOccupiedCount;
             longBits++;
             longSize = 1 << longBits;
+            longMask = longSize - 1;
             longHash = new Int32Array(longSize);
             longCounts = new Int32Array(longSize);
             longPos = new Int32Array(longSize);
@@ -127,7 +136,7 @@ while (i < n) {
             for (let q = 0; q < oldCount; q++) {
               const o = oldOccupied[q];
               let j = oldHash[o] >>> (32 - longBits);
-              while (longHash[j] !== 0) j = (j + 1) & (longSize - 1);
+              while (longHash[j] !== 0) j = (j + 1) & longMask;
               longHash[j] = oldHash[o];
               longCounts[j] = oldCounts[o];
               longPos[j] = oldPos[o];
@@ -137,20 +146,23 @@ while (i < n) {
           }
           break;
         }
-        idx = (idx + 1) & (longSize - 1);
+        idx = (idx + 1) & longMask;
       }
       continue;
     }
   }
 
-  // Short word: probe the packed-key table.
-  let idx = Math.imul(a ^ b ^ (len * 0x9e3779b1), 2654435761) >>> (32 - bits);
+  // Short word: probe the packed-key table. The packed halves already
+  // encode the word length (each half's value range is length-disjoint),
+  // so the hash needs no separate length term.
+  let idx = Math.imul(a ^ b, 2654435761) >>> (32 - bits);
   while (true) {
-    if (ka[idx] === a && kb[idx] === b && (pos[idx] >>> 24) === len) {
+    const slotKey = ka[idx];
+    if (slotKey === a && kb[idx] === b && (pos[idx] >>> 24) === len) {
       counts[idx]++;
       break;
     }
-    if (ka[idx] === 0) {
+    if (slotKey === 0) {
       ka[idx] = a;
       kb[idx] = b;
       counts[idx] = 1;
@@ -161,6 +173,7 @@ while (i < n) {
         const oldOccupied = occupied, oldCount = occupiedCount;
         bits++;
         size = 1 << bits;
+        mask = size - 1;
         ka = new Int32Array(size);
         kb = new Int32Array(size);
         counts = new Int32Array(size);
@@ -169,8 +182,8 @@ while (i < n) {
         occupiedCount = 0;
         for (let q = 0; q < oldCount; q++) {
           const o = oldOccupied[q];
-          let j = Math.imul(oldKa[o] ^ oldKb[o] ^ ((oldPos[o] >>> 24) * 0x9e3779b1), 2654435761) >>> (32 - bits);
-          while (ka[j] !== 0) j = (j + 1) & (size - 1);
+          let j = Math.imul(oldKa[o] ^ oldKb[o], 2654435761) >>> (32 - bits);
+          while (ka[j] !== 0) j = (j + 1) & mask;
           ka[j] = oldKa[o];
           kb[j] = oldKb[o];
           counts[j] = oldCounts[o];
@@ -180,7 +193,7 @@ while (i < n) {
       }
       break;
     }
-    idx = (idx + 1) & (size - 1);
+    idx = (idx + 1) & mask;
   }
 }
 
